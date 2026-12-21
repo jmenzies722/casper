@@ -8,6 +8,8 @@ import SwiftUI
     private var hotkey: Hotkey!
     private var panel: OverlayPanel!
     private var settings: NSWindow?
+    private var history: NSWindow?
+    private var follow: Task<Void, Never>?
     private var item: NSStatusItem!
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -28,10 +30,14 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated {
+                if let app, app.processIdentifier != getpid(), app.activationPolicy == .regular { self?.model.returnTo = app }
                 guard let app, AppProfile.detect(bundleID: app.bundleIdentifier, name: nil).format == .prompt else { return }
                 self?.model.learn(from: app.processIdentifier)
             }
         }
+        model.returnTo = NSWorkspace.shared.frontmostApplication
+        model.closeHistory = { [weak self] in self?.history?.orderOut(nil) }
+        NSApp.mainMenu = Self.editMenu()
         if !permissions.ready { showSettings() }
         if CommandLine.arguments.contains("--demo") { model.demo() }
     }
@@ -52,13 +58,36 @@ import SwiftUI
     private func phaseChanged(_ p: Model.Phase) {
         item.button?.image = MenuIcon.image(active: p == .listening)
         if p == .idle {
+            follow?.cancel(); follow = nil
             panel.wantsKeys = false
             // Let the exit animation play, unless something new has started.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in if model.phase == .idle { panel.orderOut(nil) } }
             return
         }
-        panel.place()
+        // Work out where the cursor is before showing, so the pill doesn't jump. Capped by Caret's own timeouts.
+        if !panel.isVisible || (p == .listening && !model.changing), model.followCursor, follow == nil, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            follow = Task {
+                let caret = await Caret.find(in: pid)
+                guard !Task.isCancelled, model.phase != .idle else { return }
+                panel.place(near: caret, model: model)
+                present(model.phase)
+                // Keep up if you move to another box while talking.
+                while !Task.isCancelled, model.phase == .listening {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let c = await Caret.find(in: pid), model.phase == .listening else { continue }
+                    panel.place(near: c, model: model)
+                }
+            }
+            return
+        }
+        if !panel.isVisible && follow != nil && model.phase != .review { return }      // about to appear
+        panel.place(near: nil, model: model)
+        present(p)
+    }
+
+    private func present(_ p: Model.Phase) {
         if p == .review {
+            panel.fitCard()
             panel.wantsKeys = true
             panel.makeKeyAndOrderFront(nil)
         } else {
@@ -81,6 +110,28 @@ import SwiftUI
         settings?.makeKeyAndOrderFront(nil)
     }
 
+    @objc func showHistory() {
+        if history == nil {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: HistoryView(model: model)))
+            w.title = "Casper history"; w.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isReleasedWhenClosed = false
+            w.setContentSize(NSSize(width: 860, height: 560)); w.center(); history = w
+        }
+        NSApp.activate()
+        history?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Never seen, but without it Command C, V and Z do nothing in Casper's own windows.
+    private static func editMenu() -> NSMenu {
+        let bar = NSMenu(), item = NSMenuItem(), m = NSMenu(title: "Edit")
+        for (t, a, k) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"), ("Close", "performClose:", "w")] {
+            m.addItem(withTitle: t, action: Selector(a), keyEquivalent: k)
+        }
+        item.submenu = m; bar.addItem(NSMenuItem()); bar.addItem(item)
+        return bar
+    }
+
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -92,11 +143,18 @@ import SwiftUI
         add(permissions.ready ? "Hold Fn to talk" : "Finish setup…", permissions.ready ? nil : #selector(showSettings))
         add("Start hands-free", #selector(handsFree))
         menu.addItem(.separator())
-        if !model.recent.isEmpty {
-            menu.addItem(.sectionHeader(title: "Recent, click to copy"))
-            for r in model.recent.prefix(6) { add(String(r.text.replacingOccurrences(of: "\n", with: " ").prefix(48)), #selector(copyRecent), r.text) }
+        let saved = model.library.data
+        if !saved.prompts.isEmpty {
+            menu.addItem(.sectionHeader(title: "Prompts, click to insert"))
+            for p in saved.prompts.prefix(8) { add(p.blanks.isEmpty ? p.title : p.title + "…", #selector(usePrompt), p.id) }
             menu.addItem(.separator())
         }
+        if !saved.dictations.isEmpty {
+            menu.addItem(.sectionHeader(title: "Recent, click to copy"))
+            for r in saved.dictations.prefix(6) { add(String(r.text.replacingOccurrences(of: "\n", with: " ").prefix(48)), #selector(copyRecent), r.text) }
+            menu.addItem(.separator())
+        }
+        add("History and prompts…", #selector(showHistory))
         add("Always review before inserting", #selector(toggleReview), on: model.alwaysReview)
         add("Play the demo", #selector(demo))
         add("Settings…", #selector(showSettings))
@@ -105,7 +163,17 @@ import SwiftUI
     }
     @objc private func handsFree() { hotkey.forceLock(); model.start(handsFree: true) }
     @objc private func copyRecent(_ i: NSMenuItem) {
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(i.representedObject as? String ?? "", forType: .string)
+        Inserter.copy(i.representedObject as? String ?? "")
+    }
+    /// Blanks need filling in first, so those open in the window.
+    @objc private func usePrompt(_ i: NSMenuItem) {
+        guard let id = i.representedObject as? UUID, let p = model.library.data.prompts.first(where: { $0.id == id }) else { return }
+        guard p.blanks.isEmpty else {
+            showHistory()
+            history?.contentViewController = NSHostingController(rootView: HistoryView(model: model, showPrompts: true, selected: id))
+            return
+        }
+        model.reuse(p.body)
     }
     @objc private func toggleReview() { model.alwaysReview.toggle() }
     @objc private func demo() { model.demo() }

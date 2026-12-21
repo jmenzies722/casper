@@ -15,7 +15,7 @@ import Carbon.HIToolbox
     static func insert(_ text: String, send: Bool = false) async -> Outcome {
         let board = NSPasteboard.general
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
-            board.clearContents(); board.setString(text, forType: .string)
+            copy(text)
             return .copiedOnly
         }
         let saved = (board.pasteboardItems ?? []).map { item in
@@ -26,7 +26,7 @@ import Carbon.HIToolbox
         // Asks clipboard managers not to keep this.
         item.setString("", forType: .init("org.nspasteboard.TransientType"))
         item.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        board.clearContents()
+        board.prepareForNewContents(with: .currentHostOnly)
         board.writeObjects([item])
         let ours = board.changeCount
 
@@ -46,6 +46,12 @@ import Carbon.HIToolbox
             })
         }
         return .pasted
+    }
+
+    /// Copies for this Mac only, so Universal Clipboard never sends dictated text to your other devices.
+    static func copy(_ text: String) {
+        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     static func pressReturn() {

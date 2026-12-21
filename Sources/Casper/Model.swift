@@ -1,12 +1,12 @@
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import CasperCore
 import FoundationModels
 import Observation
 
 @MainActor @Observable final class Model {
     enum Phase: Equatable { case idle, listening, polishing, review, done, notice(String) }
-    struct Entry: Identifiable { let id = UUID(); let app, text, raw: String; let at = Date() }
 
     private(set) var phase: Phase = .idle
     private(set) var settled = ""
@@ -20,7 +20,12 @@ import Observation
     private(set) var polished = ""
     private(set) var usedModel = false
     private(set) var seconds = 0.0
-    private(set) var recent: [Entry] = []
+    let library: Library
+    var keepHistory: Bool { didSet { defaults.set(keepHistory, forKey: "keepHistory") } }
+    var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor") } }
+    var pillBelow = false                  // no room above the cursor, so the pill hangs under it
+    @ObservationIgnored var returnTo: NSRunningApplication?      // the app a reused prompt goes into
+    @ObservationIgnored var closeHistory: () -> Void = {}
     private(set) var changing = false      // recording a spoken change to the draft
     private(set) var isDemo = false
     var format: Format = .auto
@@ -61,7 +66,10 @@ import Observation
     cuba needs = Kubernetes
     """
 
-    init() {
+    init(library: Library? = nil) {
+        self.library = library ?? Library(url: Library.file)
+        keepHistory = defaults.object(forKey: "keepHistory") as? Bool ?? true
+        followCursor = defaults.object(forKey: "followCursor") as? Bool ?? true
         tone = Tone(rawValue: defaults.string(forKey: "tone") ?? "") ?? .natural
         alwaysReview = defaults.bool(forKey: "alwaysReview")
         autoSend = defaults.object(forKey: "autoSend") as? Bool ?? true
@@ -319,6 +327,7 @@ import Observation
         guard hotkey?.isUntouched == true, NSWorkspace.shared.frontmostApplication?.processIdentifier == last.pid else { notice("Text has moved on, so I left it alone"); return }
         raw = last.text; polished = text; exactWords = false; willSend = false; edited = true
         run += 1
+        if keepHistory, !text.isEmpty { library.change { h in if h.dictations.first?.text == last.text { h.dictations[0].text = text } } }
         sounds.play(.done)
         set(.done)
         await Inserter.erase(last.text.count)
@@ -335,8 +344,8 @@ import Observation
         if let dryRun { set(.idle); dryRun(text); return }
         if isDemo { set(.idle); endDemo(); return }
         let fromCard = phase == .review
-        recent.insert(.init(app: profile.name, text: text, raw: raw), at: 0)
-        if recent.count > 20 { recent.removeLast() }
+        // Nothing said while a password field is active gets saved.
+        if keepHistory && !IsSecureEventInputEnabled() { library.change { $0.add(Dictation(app: profile.name, text: text, raw: raw)) } }
         run += 1
         let front = NSWorkspace.shared.frontmostApplication
         if !willSend, autoSend, let front {
@@ -352,10 +361,28 @@ import Observation
         hotkey?.markPasted()
     }
 
-    func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(output, forType: .string)
+    func copy() { copy(output) }
+    func copy(_ text: String) {
+        Inserter.copy(text)
         notice("Copied", problem: false)
+    }
+
+    /// Puts an old dictation or saved prompt into the app you came from. Never presses Return, so you can check it.
+    func reuse(_ text: String) {
+        guard phase != .listening, phase != .polishing else { return }
+        closeHistory()
+        Task {
+            guard let app = returnTo, !app.isTerminated else { copy(text); return }
+            app.activate()
+            for _ in 0..<25 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier { try? await Task.sleep(for: .milliseconds(40)) }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { copy(text); return }
+            try? await Task.sleep(for: .milliseconds(120))
+            profile = .detect(bundleID: app.bundleIdentifier, name: app.localizedName)
+            let out = TextRules.finish(text, format: profile.format, isTerminal: profile.isTerminal)
+            guard await Inserter.insert(out) == .pasted else { notice("Copied. Press Command V to paste"); return }
+            raw = ""; edited = false; willSend = false
+            sounds.play(.done); set(.done)
+        }
     }
 
     // MARK: Demo

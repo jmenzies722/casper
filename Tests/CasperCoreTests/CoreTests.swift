@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import CasperCore
 
@@ -188,5 +189,42 @@ import Testing
         #expect(!ok("com.mitchellh.ghostty", true, "vim claude.md"))
         #expect(!ok("com.mitchellh.ghostty", true, nil))
         #expect(!ok("com.apple.mail", false, "claude"))
+    }
+}
+
+@Suite struct HistoryTests {
+    @Test func searches() {
+        var h = History()
+        h.add(Dictation(app: "Claude", text: "Refactor the session middleware", raw: ""))
+        h.add(Dictation(app: "Mail", text: "Meet at the café", raw: ""))
+        #expect(h.dictations(matching: "").map(\.app) == ["Mail", "Claude"])
+        #expect(h.dictations(matching: "MIDDLEWARE claude").count == 1)
+        #expect(h.dictations(matching: "cafe").count == 1)
+        #expect(h.dictations(matching: "session mail").isEmpty)
+        for i in 0..<(History.limit + 5) { h.dictations.append(Dictation(app: "x", text: "\(i)", raw: "")) }
+        h.add(Dictation(app: "x", text: "new", raw: ""))
+        #expect(h.dictations.count == History.limit && h.dictations[0].text == "new")
+    }
+    @Test func blanks() {
+        let b = "Refactor [module], test [edge case], then [module]. Skip array[index] and [docs](http://x)."
+        #expect(PromptText.blanks(in: b) == ["module", "edge case"])
+        #expect(PromptText.fill(b, ["module": "auth"]) == "Refactor auth, test [edge case], then auth. Skip array[index] and [docs](http://x).")
+    }
+    @Test func tidiesTemplates() {
+        #expect(PromptText.tidy("Look at [file] , then fix it", like: "Look at a.swift, then fix it.") == "Look at [file], then fix it.")
+    }
+    @Test func templatesStayYours() {
+        let t = "Refactor the session middleware and add tests for the expired token case."
+        #expect(PromptText.accepts("Refactor the [module] and add tests for the [edge case].", from: t))
+        #expect(!PromptText.accepts("Sure, here is a refactored middleware for you to use in your application today.", from: t))
+        #expect(!PromptText.accepts("[task]", from: t))
+    }
+    @Test func pillStaysClearOfTheCursor() {
+        let screen = CGRect(x: 0, y: 80, width: 2056, height: 1210), panel = CGSize(width: 680, height: 560)
+        let low = PillPlacement.place(caret: CGRect(x: 1000, y: 200, width: 1, height: 20), screen: screen, panel: panel)
+        #expect(!low.below && low.origin.y + 24 == 230 && low.origin.x == 660.5)
+        let high = PillPlacement.place(caret: CGRect(x: 5, y: 1200, width: 1, height: 20), screen: screen, panel: panel)
+        #expect(high.below && high.origin.y + 560 - 24 == 1190 && high.origin.x == 0)
+        #expect(PillPlacement.place(caret: CGRect(x: 2050, y: 300, width: 1, height: 20), screen: screen, panel: panel).origin.x == 1376)
     }
 }

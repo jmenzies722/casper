@@ -23,12 +23,20 @@ Look and flow come from the web prototype. Priorities come from the Wispr Flow t
   the folder stay in memory, and Desktop, Documents, Downloads and Library are skipped. Settings can turn this off.
 - **Talk to edit works only on the last paste**, within 90 seconds, in the same app, if you haven't typed or clicked since.
   It backspaces and pastes again, because undo doesn't work in terminals. Sent prompts can't be edited.
-- **Recent dictations live in memory only** and vanish on quit.
+- **Nothing is sent anywhere.** Casper has no network code. Speech uses SpeechAnalyzer and polish uses the on-device
+  `SystemLanguageModel`, named explicitly so Apple's cloud model can't be picked by default. Dictated text is put on the
+  clipboard for this Mac only, so Universal Clipboard doesn't share it. macOS downloads Apple's speech model once.
+- **Every dictation is kept in one file**, `~/Library/Application Support/Casper/history.json`, readable only by you, capped at
+  5,000. Josh asked for searchable history. Settings turns it off. Nothing is saved while a password field is active.
+- **A dictation can become a reusable prompt.** The on-device model marks the parts that change as [labels]. If it rewrites
+  too much, your exact text is used. Reusing one never presses Return.
+- **The pill sits by the text cursor** (Josh asked for this), above it, or below when there is no room. Casper reads the
+  cursor's position only. Where an app doesn't report one it uses the text box, then the bottom of the screen.
 
 ## Guesses to confirm
 
 1. Nothing shows when idle except the menu bar ghost.
-2. The pill sits at the bottom centre and can be dragged. The teardown suggested following the cursor.
+2. Dragging the pill stops it following until the next dictation.
 3. After inserting, struck-through words show for 2.6 seconds.
 
 ## Known limits

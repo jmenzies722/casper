@@ -17,11 +17,35 @@ final class OverlayPanel: NSPanel {
         contentView = NSHostingView(rootView: OverlayView(model: model))
     }
 
-    func place() {
+    private var auto: NSPoint?      // where Casper last put it. If you drag it away, it stays there.
+
+    /// The review card is much taller than the pill, so pull it back on screen if it would stick out.
+    func fitCard() {
+        guard let v = (screen ?? .main)?.visibleFrame else { return }
+        let y = min(max(frame.minY, v.minY - 20), v.maxY - frame.height)
+        guard y != frame.minY else { return }
+        let moved = auto.map { hypot(frame.minX - $0.x, frame.minY - $0.y) > 2 } ?? false
+        setFrameOrigin(NSPoint(x: frame.minX, y: y))
+        if !moved { auto = frame.origin }
+    }
+
+    /// Next to the text cursor when the app says where that is, otherwise bottom centre.
+    func place(near caret: CGRect?, model: Model) {
+        if isVisible, let auto, hypot(frame.minX - auto.x, frame.minY - auto.y) > 2 { return }
+        if let caret, let screen = NSScreen.screens.first(where: { $0.frame.intersects(caret) }) {
+            let p = PillPlacement.place(caret: caret, screen: screen.visibleFrame, panel: frame.size)
+            if isVisible, let auto, hypot(p.origin.x - auto.x, p.origin.y - auto.y) < 6 { return }
+            model.pillBelow = p.below
+            setFrameOrigin(p.origin)
+            auto = frame.origin
+            return
+        }
         let mouse = NSEvent.mouseLocation
         guard !isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? .main else { return }
         let v = screen.visibleFrame
+        model.pillBelow = false
         setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + 4))
+        auto = frame.origin
     }
 }
 
@@ -31,7 +55,7 @@ struct OverlayView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Spacer(minLength: 0)
+            if !model.pillBelow { Spacer(minLength: 0) } else { pill }
             switch model.phase {
             case .review: ReviewCard(model: model).transition(rise)
             case .listening: Bubble { LiveText(settled: model.settled, live: model.live, changing: model.changing).frame(maxWidth: .infinity, alignment: .leading) }.transition(rise)
@@ -39,14 +63,15 @@ struct OverlayView: View {
                 Bubble { DiffText(old: model.raw, new: model.polished).lineLimit(5) }.transition(rise)
             default: EmptyView()
             }
-            if model.phase != .idle { Pill(model: model).transition(rise) }
+            if !model.pillBelow { pill } else { Spacer(minLength: 0) }
         }
-        .padding(.horizontal, 24).padding(.bottom, 24).padding(.top, 8)
-        .frame(width: 680, height: 560, alignment: .bottom)
+        .padding(.horizontal, 24).padding(model.pillBelow ? .top : .bottom, 24).padding(model.pillBelow ? .bottom : .top, 8)
+        .frame(width: 680, height: 560, alignment: model.pillBelow ? .top : .bottom)
         .animation(still ? nil : .spring(duration: 0.28, bounce: 0.22), value: model.phase)
         .foregroundStyle(Theme.text)
         .environment(\.colorScheme, .dark)
     }
+    @ViewBuilder private var pill: some View { if model.phase != .idle { Pill(model: model).transition(rise) } }
     private var rise: AnyTransition { still ? .opacity : .opacity.combined(with: .offset(y: 10)) }
 }
 

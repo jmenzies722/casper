@@ -89,6 +89,8 @@ struct SettingsView: View {
                     Toggle("Press Return for me in Claude Code and other agents", isOn: $model.autoSend)
                     Toggle("Learn names from the project I'm in", isOn: $model.learnNames)
                     if !model.folders.isEmpty { Text("Knows names from \(model.folders.joined(separator: ", "))").font(.system(size: 13)).foregroundStyle(Theme.soft) }
+                    Toggle("Show the pill next to the text cursor", isOn: $model.followCursor)
+                    Toggle("Keep a history of what I dictate, on this Mac only", isOn: $model.keepHistory)
                     Toggle("Always review before inserting", isOn: $model.alwaysReview)
                     Toggle("Open Casper at login", isOn: $atLogin).onChange(of: atLogin) { _, on in
                         do { on ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() }

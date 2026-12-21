@@ -6,7 +6,7 @@ public enum Format: String, CaseIterable, Sendable, Codable {
     case auto = "Auto", prompt = "Prompt", paragraph = "Paragraph", email = "Email", chat = "Chat", bullets = "Bullets"
 }
 
-/// What Casper knows about the app you are typing into: its name and kind. Nothing else is read.
+/// The app you are typing into: its name, and the kind of text it wants.
 public struct AppProfile: Equatable, Sendable {
     public var name: String
     public var isTerminal: Bool

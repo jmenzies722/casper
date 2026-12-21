@@ -62,6 +62,25 @@ enum SelfCheck {
     }
 }
 
+/// Turns sample dictations into reusable prompts with the real model.
+@MainActor enum PromptCheck {
+    static func run() async {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "casper-\(UUID())"), url = dir.appending(path: "history.json")
+        Library(url: url).change { $0.add(Dictation(app: "Mail", text: "Saved 👻", raw: "")) }
+        let mode = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
+        print("history reloads:", Library(url: url).data.dictations.first?.text ?? "NO", "file mode:", String(mode, radix: 8))
+        try? Data("broken".utf8).write(to: url)
+        _ = Library(url: url)
+        print("damaged file kept aside:", (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        try? FileManager.default.removeItem(at: dir)
+        for t in ["Can you refactor the session middleware and add tests for the expired token case?", "Look at PolishGuard.swift, find anything that could crash, and fix it without changing the public API.",
+                  "Review my changes like a senior engineer, list the risks, and don't edit any files.", "Hey Sam, the upload fix is ready. Can we ship it on Friday?"] {
+            let t0 = Date(), p = await Polisher.reusable(t)
+            print(String(format: "%.1fs", Date().timeIntervalSince(t0)), p.title, "|", p.body, "|", p.blanks)
+        }
+    }
+}
+
 /// Pastes, erases, pastes again and presses Return in a text box of its own, with keys sent only to itself.
 @MainActor enum PasteCheck {
     final class Box: NSPanel { override var canBecomeKey: Bool { true } }
@@ -76,6 +95,8 @@ enum SelfCheck {
         box.makeKeyAndOrderFront(nil); box.makeFirstResponder(view)
         Inserter.testTarget = getpid()
         try? await Task.sleep(for: .milliseconds(200))
+        let caret = await Caret.find(in: getpid())
+        print("cursor found:", caret.map { "\($0), inside the box: \(box.frame.contains($0.origin))" } ?? "no")
         let first = "Fix the café login 👻 test."
         _ = await Inserter.insert(first)
         print("pasted:  ", view.string.debugDescription)
@@ -120,12 +141,24 @@ enum SelfCheck {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
             }
             let o = NSSize(width: 680, height: 560)
-            let m = Model()
+            let m = Model(library: Library(url: nil))
             m.stage(.listening, settled: "um can you uh refactor the auth middleware no wait ", live: "the session middleware and like", levels: wave)
             shot("1-listening", OverlayView(model: m), o)
-            let r = Model(); r.stage(.review, raw: raw, polished: clean, edits: true); shot("2-review", OverlayView(model: r), o)
-            let d = Model(); d.stage(.done, raw: raw, polished: clean); shot("3-done", OverlayView(model: d), o)
-            shot("4-settings", SettingsView(model: Model(), permissions: Permissions()), NSSize(width: 520, height: 720))
+            let r = Model(library: Library(url: nil)); r.stage(.review, raw: raw, polished: clean, edits: true); shot("2-review", OverlayView(model: r), o)
+            let d = Model(library: Library(url: nil)); d.stage(.done, raw: raw, polished: clean); shot("3-done", OverlayView(model: d), o)
+            let b = Model(library: Library(url: nil)); b.stage(.listening, settled: "um can you uh refactor the auth middleware no wait ", live: "the session middleware and like", levels: wave)
+            b.pillBelow = true; shot("5-below", OverlayView(model: b), o)
+            let lib = Library(url: nil)
+            for (n, t) in [("Claude", clean), ("Ghostty", "Fix the login test and run it again."), ("Mail", "Hey Sam, the upload fix is ready. Can we ship it on Friday?")].enumerated() {
+                lib.change { $0.dictations.append(Dictation(app: t.0, text: t.1, raw: t.1, at: Date().addingTimeInterval(-Double(n * 5400 + 60)))) }
+            }
+            let sp = SavedPrompt(title: "Refactor and test a module", body: "Can you refactor the [module] and add tests for the [edge case]?")
+            lib.change { $0.prompts = [sp] }
+            let h = Model(library: lib), hs = NSSize(width: 860, height: 560)
+            shot("6-history", HistoryView(model: h, selected: lib.data.dictations[0].id), hs)
+            shot("7-prompt", HistoryView(model: h, showPrompts: true, selected: sp.id), hs)
+            let ok = Permissions(); ok.tryHotkey = { true }; ok.refresh()
+            shot("4-settings", SettingsView(model: Model(library: Library(url: nil)), permissions: ok), NSSize(width: 520, height: 720))
         }
     }
 }
